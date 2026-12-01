@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { memo, useMemo, useRef } from "react";
 import { closestPair, type Person } from "../lib/people";
 import { RangeField } from "./RangeField";
 
@@ -81,28 +81,7 @@ export function People({
 
       <p className="field-hint">{hint}</p>
 
-      {people.length === 0 ? (
-        <p className="empty">Belum ada orang terdaftar.</p>
-      ) : (
-        <ul className="person-list">
-          {people.map((person) => (
-            <li key={person.id} className="person-row">
-              <span className="person-name" title={person.name}>
-                {person.name}
-              </span>
-              <span className="person-samples">{person.descriptors.length} sampel</span>
-              <button
-                type="button"
-                className="btn ghost small"
-                onClick={() => onRemove(person.id)}
-                aria-label={`Hapus ${person.name}`}
-              >
-                Hapus
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <PersonList people={people} onRemove={onRemove} />
 
       <div className="person-actions">
         <button
@@ -153,3 +132,38 @@ export function People({
     </section>
   );
 }
+
+interface PersonListProps {
+  people: Person[];
+  onRemove: (id: string) => void;
+}
+
+/**
+ * Daftar orang tidak ikut berubah saat ambang kemiripan digeser, jadi subtree
+ * ini dilewati selama `people` dan `onRemove` masih sama — `onRemove` di App
+ * memakai useCallback agar referensinya tetap stabil.
+ */
+const PersonList = memo(function PersonList({ people, onRemove }: PersonListProps) {
+  if (!people.length) return <p className="empty">Belum ada orang terdaftar.</p>;
+
+  return (
+    <ul className="person-list">
+      {people.map((person) => (
+        <li key={person.id} className="person-row">
+          <span className="person-name" title={person.name}>
+            {person.name}
+          </span>
+          <span className="person-samples">{person.descriptors.length} sampel</span>
+          <button
+            type="button"
+            className="btn ghost small"
+            onClick={() => onRemove(person.id)}
+            aria-label={`Hapus ${person.name}`}
+          >
+            Hapus
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+});
