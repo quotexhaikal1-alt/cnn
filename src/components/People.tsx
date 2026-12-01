@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { closestPair, type Person } from "../lib/people";
 import { RangeField } from "./RangeField";
 
@@ -32,7 +32,10 @@ export function People({
   notice,
 }: PeopleProps) {
   const importRef = useRef<HTMLInputElement>(null);
-  const pair = people.length > 1 ? closestPair(people) : null;
+  const pair = useMemo(
+    () => (people.length > 1 ? closestPair(people) : null),
+    [people],
+  );
   const threshold = Math.round(similarity * 100);
   const pairPercent = pair ? Math.round(pair.similarity * 100) : 0;
   const risky = Boolean(pair && pair.similarity >= similarity);
