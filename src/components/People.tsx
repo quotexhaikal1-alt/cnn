@@ -1,4 +1,5 @@
-import type { Person } from "../lib/people";
+import { useRef } from "react";
+import { closestPair, type Person } from "../lib/people";
 import { RangeField } from "./RangeField";
 
 interface PeopleProps {
@@ -11,6 +12,9 @@ interface PeopleProps {
   hint: string;
   similarity: number;
   onSimilarityChange: (value: number) => void;
+  onExport: () => void;
+  onImport: (file: File) => void;
+  notice: string | null;
 }
 
 export function People({
@@ -23,7 +27,23 @@ export function People({
   hint,
   similarity,
   onSimilarityChange,
+  onExport,
+  onImport,
+  notice,
 }: PeopleProps) {
+  const importRef = useRef<HTMLInputElement>(null);
+  const pair = people.length > 1 ? closestPair(people) : null;
+  const threshold = Math.round(similarity * 100);
+  const pairPercent = pair ? Math.round(pair.similarity * 100) : 0;
+  const risky = Boolean(pair && pair.similarity >= similarity);
+  const calibrationText = pair
+    ? risky
+      ? pairPercent >= 90
+        ? `Ambang ${threshold}% tidak bisa memisahkan ${pair.a} dan ${pair.b} (mirip ${pairPercent}%). Hapus salah satu, atau daftarkan ulang dengan foto yang berbeda.`
+        : `Ambang ${threshold}% terlalu rendah: ${pair.a} dan ${pair.b} mirip ${pairPercent}%, jadi keduanya bisa tertukar. Naikkan ambang di atas ${pairPercent}%.`
+      : `Kemiripan tertinggi antar orang berbeda: ${pairPercent}% (${pair.a} – ${pair.b}). Ambang ${threshold}% aman di atasnya.`
+    : null;
+
   return (
     <section className="card panel">
       <h2>
@@ -81,9 +101,40 @@ export function People({
         </ul>
       )}
 
+      <div className="person-actions">
+        <button
+          type="button"
+          className="btn small"
+          onClick={onExport}
+          disabled={!people.length}
+        >
+          Ekspor JSON
+        </button>
+        <button
+          type="button"
+          className="btn ghost small"
+          onClick={() => importRef.current?.click()}
+        >
+          Impor JSON
+        </button>
+        <input
+          ref={importRef}
+          type="file"
+          accept="application/json,.json"
+          hidden
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) onImport(file);
+            event.target.value = "";
+          }}
+        />
+      </div>
+
+      {notice && <p className="field-hint person-notice">{notice}</p>}
+
       <RangeField
         label="Ambang kemiripan"
-        display={`${Math.round(similarity * 100)}%`}
+        display={`${threshold}%`}
         value={similarity}
         min={0.4}
         max={0.9}
@@ -92,6 +143,10 @@ export function People({
         onChange={onSimilarityChange}
         hint="Wajah dianggap cocok bila kemiripan ≥ ambang ini. Turunkan bila orang yang sama tidak dikenali, naikkan bila terjadi salah kenal. Daftar disimpan di peramban."
       />
+
+      {calibrationText && (
+        <p className={`calibration ${risky ? "warn" : ""}`}>{calibrationText}</p>
+      )}
     </section>
   );
 }

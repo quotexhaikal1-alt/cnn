@@ -12,7 +12,15 @@ import { Controls } from "./components/Controls";
 import { FaceGallery } from "./components/FaceGallery";
 import { People } from "./components/People";
 import { ToggleRow } from "./components/Switch";
-import { identify, loadPeople, savePeople, type Person } from "./lib/people";
+import {
+  exportPeople,
+  identify,
+  loadPeople,
+  mergePeople,
+  parsePeopleFile,
+  savePeople,
+  type Person,
+} from "./lib/people";
 
 type Mode = "image" | "camera" | "batch";
 
@@ -106,6 +114,7 @@ export default function App() {
   const [people, setPeople] = useState<Person[]>(() => loadPeople());
   const [personName, setPersonName] = useState("");
   const [similarity, setSimilarity] = useState(0.6);
+  const [peopleNotice, setPeopleNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
@@ -636,12 +645,49 @@ export default function App() {
         { id: `person-${Date.now()}`, name, descriptors: [descriptor] },
       ];
     });
+    setPeopleNotice(null);
     setPersonName("");
   }, [personName, selectedFace]);
 
   const removePerson = useCallback((id: string) => {
     setPeople((prev) => prev.filter((person) => person.id !== id));
+    setPeopleNotice(null);
   }, []);
+
+  const exportPeopleFile = useCallback(() => {
+    if (!people.length) return;
+    const blob = new Blob([exportPeople(people)], { type: "application/json" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `wajah-terdaftar-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    setPeopleNotice(`Daftar ${people.length} orang diekspor ke berkas JSON.`);
+  }, [people]);
+
+  const importPeopleFile = useCallback(
+    async (file: File) => {
+      try {
+        const incoming = parsePeopleFile(await file.text());
+        const result = mergePeople(people, incoming);
+        setPeople(result.people);
+        const parts = [
+          result.added ? `${result.added} orang baru` : "",
+          result.updated ? `${result.updated} orang ditambah sampelnya` : "",
+        ].filter(Boolean);
+        setPeopleNotice(
+          parts.length
+            ? `Impor berhasil: ${parts.join(", ")} dari ${file.name}.`
+            : `Semua orang dan sampel di ${file.name} sudah ada di daftar.`,
+        );
+      } catch (err) {
+        setPeopleNotice(
+          `Impor gagal: ${err instanceof Error ? err.message : "berkas tidak dapat dibaca."}`,
+        );
+      }
+    },
+    [people],
+  );
 
   const batchMeta = useCallback(
     (item: BatchItem) => {
@@ -1006,6 +1052,9 @@ export default function App() {
               hint={registerHint}
               similarity={similarity}
               onSimilarityChange={setSimilarity}
+              onExport={exportPeopleFile}
+              onImport={(file) => void importPeopleFile(file)}
+              notice={peopleNotice}
             />
           )}
 

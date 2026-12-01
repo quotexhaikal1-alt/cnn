@@ -97,7 +97,11 @@ SSD MobileNet v1 dan Tiny Face Detector. Akurasi wajah kecil dicapai lewat pemin
 - Foto berikutnya otomatis dicocokkan: label kanvas jadi dua baris (skor deteksi + nama dan
   kemiripan), dan setiap potongan di galeri menampilkan `Ani · 91%` atau `Tidak dikenal`.
 - Daftar orang disimpan di **localStorage** peramban dengan kunci `facedetect.people.v1`.
-  Menghapus data situs di peramban akan menghapus daftar ini.
+  Menghapus data situs di peramban akan menghapus daftar ini — pakai **Ekspor JSON** sebagai cadangan.
+- **Ekspor JSON** mengunduh `wajah-terdaftar-YYYY-MM-DD.json` berisi nama + descriptor (tanpa gambar).
+  **Impor JSON** menggabungkan berkas itu ke daftar sekarang: nama baru ditambahkan, nama yang sama
+  hanya ditambah sampelnya, dan sampel yang identik dilewati. Berguna untuk pindah perangkat
+  atau memulihkan setelah data peramban dibersihkan.
 - Panel **Orang terdaftar** mendukung hapus per orang dan pengaturan ambang kemiripan.
 
 ---
@@ -122,6 +126,13 @@ Panduan penyetelan:
 | Orang yang sama sering muncul sebagai "Tidak dikenal" (beda foto/pencahayaan/pose) | **Turunkan** ambang ke 50–55% |
 | Orang berbeda salah dikenali sebagai orang terdaftar | **Naikkan** ambang ke 65–70% |
 | Ingin sangat ketat (hampir hanya wajah identik) | 80–90% |
+
+Panel juga menampilkan **kemiripan tertinggi antar orang berbeda**, supaya ambang tidak perlu ditebak:
+
+- `Kemiripan tertinggi antar orang berbeda: 39% (Ani – Budi). Ambang 60% aman di atasnya.`
+- Bila angkanya menyentuh ambang, baris berubah menjadi peringatan kuning dan menyarankan ambang
+  di atas nilai tersebut — tanda dua orang terdaftar masih terlalu mirip untuk ambang sekarang.
+- Baris ini muncul bila ada minimal dua orang terdaftar.
 
 Tips:
 

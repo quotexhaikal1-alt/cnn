@@ -11,11 +11,44 @@ export interface Match {
   similarity: number;
 }
 
+/** Pasangan orang berbeda dengan kemiripan tertinggi (untuk menakar ambang aman). */
+export interface CrossMatch {
+  a: string;
+  b: string;
+  similarity: number;
+}
+
+export interface MergeResult {
+  people: Person[];
+  added: number;
+  updated: number;
+}
+
 const STORAGE_KEY = "facedetect.people.v1";
+const FILE_FORMAT = "facedetect.people";
+const FILE_VERSION = 1;
 const DESCRIPTOR_LENGTH = 128;
+/** Dua descriptor dianggap sampel yang sama bila jaraknya di bawah ini. */
+const DUPLICATE_DISTANCE = 0.05;
 
 function isDescriptor(value: unknown): value is number[] {
   return Array.isArray(value) && value.length === DESCRIPTOR_LENGTH;
+}
+
+/** Rapikan satu entri orang; entri rusak menjadi null. Dipakai loader & impor. */
+function normalizePerson(entry: unknown, index: number): Person | null {
+  if (typeof entry !== "object" || entry === null) return null;
+  const candidate = entry as Partial<Person>;
+  if (typeof candidate.name !== "string" || !candidate.name.trim()) return null;
+  const descriptors = Array.isArray(candidate.descriptors)
+    ? candidate.descriptors.filter(isDescriptor)
+    : [];
+  if (!descriptors.length) return null;
+  const id =
+    typeof candidate.id === "string" && candidate.id
+      ? candidate.id
+      : `person-${Date.now()}-${index}`;
+  return { id, name: candidate.name.trim(), descriptors };
 }
 
 /** Baca daftar orang dari localStorage, abaikan entri yang rusak. */
@@ -27,17 +60,10 @@ export function loadPeople(): Person[] {
     if (!Array.isArray(parsed)) return [];
 
     const people: Person[] = [];
-    for (const entry of parsed) {
-      if (typeof entry !== "object" || entry === null) continue;
-      const candidate = entry as Partial<Person>;
-      if (typeof candidate.id !== "string" || typeof candidate.name !== "string") continue;
-      const descriptors = Array.isArray(candidate.descriptors)
-        ? candidate.descriptors.filter(isDescriptor)
-        : [];
-      if (descriptors.length) {
-        people.push({ id: candidate.id, name: candidate.name, descriptors });
-      }
-    }
+    parsed.forEach((entry, index) => {
+      const person = normalizePerson(entry, index);
+      if (person) people.push(person);
+    });
     return people;
   } catch {
     return [];
@@ -83,4 +109,112 @@ export function identify(
     }
   }
   return best && best.distance <= maxDistance ? best : null;
+}
+
+/** Serialisasi daftar orang ke JSON untuk cadangan / pindah perangkat. */
+export function exportPeople(people: Person[]): string {
+  return JSON.stringify(
+    {
+      format: FILE_FORMAT,
+      version: FILE_VERSION,
+      exportedAt: new Date().toISOString(),
+      people: people.map((person) => ({
+        name: person.name,
+        descriptors: person.descriptors,
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * Baca berkas ekspor (atau larik orang polos) menjadi daftar orang.
+ * Melempar pesan berbahasa Indonesia bila berkas tidak dapat dipakai.
+ */
+export function parsePeopleFile(text: string): Person[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("Berkas bukan JSON yang valid.");
+  }
+
+  const list = Array.isArray(parsed)
+    ? parsed
+    : typeof parsed === "object" && parsed !== null
+      ? (parsed as { people?: unknown }).people
+      : null;
+  if (!Array.isArray(list)) {
+    throw new Error('Berkas tidak memuat daftar orang pada kunci "people".');
+  }
+
+  const people: Person[] = [];
+  list.forEach((entry, index) => {
+    const person = normalizePerson(entry, index);
+    if (person) people.push(person);
+  });
+  if (!people.length) {
+    throw new Error("Tidak ada orang dengan descriptor 128-D yang bisa diimpor.");
+  }
+  return people;
+}
+
+/**
+ * Gabungkan orang yang diimpor ke daftar sekarang: nama sama (tanpa beda huruf
+ * besar/kecil) menambah sampel, sampel yang identik dilewati.
+ */
+export function mergePeople(current: Person[], incoming: Person[]): MergeResult {
+  const people = current.map((person) => ({
+    ...person,
+    descriptors: [...person.descriptors],
+  }));
+  let added = 0;
+  let updated = 0;
+
+  for (const person of incoming) {
+    const existing = people.find(
+      (candidate) => candidate.name.toLowerCase() === person.name.toLowerCase(),
+    );
+    if (!existing) {
+      people.push({
+        id: `person-${Date.now()}-${people.length}`,
+        name: person.name,
+        descriptors: [...person.descriptors],
+      });
+      added++;
+      continue;
+    }
+    let newSamples = 0;
+    for (const sample of person.descriptors) {
+      const duplicate = existing.descriptors.some(
+        (stored) => descriptorDistance(stored, sample) < DUPLICATE_DISTANCE,
+      );
+      if (!duplicate) {
+        existing.descriptors.push(sample);
+        newSamples++;
+      }
+    }
+    if (newSamples) updated++;
+  }
+
+  return { people, added, updated };
+}
+
+/** Kemiripan tertinggi di antara dua orang berbeda; null bila orang < 2. */
+export function closestPair(people: Person[]): CrossMatch | null {
+  let best: CrossMatch | null = null;
+  for (let i = 0; i < people.length; i++) {
+    for (let j = i + 1; j < people.length; j++) {
+      for (const a of people[i].descriptors) {
+        for (const b of people[j].descriptors) {
+          const similarity = Math.max(0, 1 - descriptorDistance(a, b));
+          if (!best || similarity > best.similarity) {
+            best = { a: people[i].name, b: people[j].name, similarity };
+          }
+        }
+      }
+    }
+  }
+  return best;
 }
