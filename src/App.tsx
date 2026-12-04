@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_SETTINGS,
   detectOnImage,
@@ -17,8 +17,10 @@ import {
   identify,
   loadPeople,
   mergePeople,
+  nearestPerson,
   parsePeopleFile,
   savePeople,
+  type Match,
   type Person,
 } from "./lib/people";
 
@@ -152,14 +154,16 @@ export default function App() {
   }, [people]);
 
   const labelsFor = useCallback(
-    (detections: FaceResult[]) => {
+    (detections: FaceResult[], known?: (Match | null)[]) => {
       const recognize = settings.recognize && people.length > 0;
       return detections.map((face, index) => {
         const label: { title: string; caption?: string } = {
           title: `#${index + 1}  ${Math.round(face.score * 100)}%`,
         };
         if (!recognize) return label;
-        const match = identify(face.descriptor, people, 1 - similarity);
+        const match = known
+          ? (known[index] ?? null)
+          : identify(face.descriptor, people, 1 - similarity);
         if (match) {
           label.caption = `${match.person.name} · ${Math.round(match.similarity * 100)}%`;
         }
@@ -167,6 +171,25 @@ export default function App() {
       });
     },
     [people, settings.recognize, similarity],
+  );
+
+  // Kandidat terdekat tidak bergantung pada ambang, jadi pemindaian 200 orang
+  // hanya diulang saat wajah atau daftar orang berubah — bukan tiap geseran.
+  const matches = useMemo(
+    () =>
+      settings.recognize && people.length
+        ? faces.map((face) => nearestPerson(face.descriptor, people))
+        : null,
+    [faces, people, settings.recognize],
+  );
+  const identity = useMemo(
+    () =>
+      matches
+        ? matches.map((match) =>
+            match && match.distance <= 1 - similarity ? match : null,
+          )
+        : undefined,
+    [matches, similarity],
   );
 
   /* ---------- muat model ---------- */
@@ -391,9 +414,9 @@ export default function App() {
       selectedIndex: selected,
       mirror: mode === "camera",
       pixelRatio: ratio,
-      labels: labelsFor(faces),
+      labels: labelsFor(faces, identity),
     });
-  }, [display, faces, labelsFor, mode, selected]);
+  }, [display, faces, identity, labelsFor, mode, selected]);
 
   useEffect(() => {
     drawOverlay();
@@ -704,11 +727,6 @@ export default function App() {
     },
     [people, settings.recognize, similarity],
   );
-
-  const identity =
-    settings.recognize && people.length
-      ? faces.map((face) => identify(face.descriptor, people, 1 - similarity))
-      : undefined;
 
   const engineReady = engine.status === "ready";
   const scanning = busy || (mode === "camera" && cameraReady);

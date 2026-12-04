@@ -89,13 +89,12 @@ export function descriptorDistance(a: number[], b: number[]): number {
 }
 
 /**
- * Cari orang dengan jarak descriptor terkecil. Wajah hanya dinyatakan cocok
- * bila jaraknya masih di bawah `maxDistance` (jarak 0 = identik).
+ * Kandidat terdekat tanpa memandang ambang; null bila descriptor atau daftar
+ * orang kosong. Hasilnya bisa disimpan selama orang & descriptor tetap sama.
  */
-export function identify(
+export function nearestPerson(
   descriptor: number[] | undefined,
   people: Person[],
-  maxDistance: number,
 ): Match | null {
   if (!descriptor?.length || !people.length) return null;
 
@@ -108,6 +107,19 @@ export function identify(
       }
     }
   }
+  return best;
+}
+
+/**
+ * Cari orang dengan jarak descriptor terkecil. Wajah hanya dinyatakan cocok
+ * bila jaraknya masih di bawah `maxDistance` (jarak 0 = identik).
+ */
+export function identify(
+  descriptor: number[] | undefined,
+  people: Person[],
+  maxDistance: number,
+): Match | null {
+  const best = nearestPerson(descriptor, people);
   return best && best.distance <= maxDistance ? best : null;
 }
 
