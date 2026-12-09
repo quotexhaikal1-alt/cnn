@@ -230,3 +230,73 @@ export function closestPair(people: Person[]): CrossMatch | null {
   }
   return best;
 }
+
+/**
+ * Hasil kalibrasi ambang dari data yang tersimpan sendiri: seberapa mirip sampel
+ * orang yang sama (genuine) dibanding orang berbeda (impostor).
+ */
+export interface Calibration {
+  /** Kemiripan tertinggi antar orang berbeda; null bila orang < 2. */
+  impostorMax: number | null;
+  impostorPair: { a: string; b: string } | null;
+  /** Kemiripan terendah antar sampel orang yang sama; null bila tak ada yang punya ≥2 sampel. */
+  genuineMin: number | null;
+  genuineMax: number | null;
+  /** Nama orang pemilik sampel yang paling tidak mirip satu sama lain. */
+  genuinePerson: string | null;
+  /** Orang dengan ≥2 sampel — hanya mereka yang menyumbang angka genuine. */
+  peopleWithSamples: number;
+  /** Ambang saran (kelipatan 1%); null bila rentang tumpang tindih atau data belum cukup. */
+  recommended: number | null;
+  /** Genuine terendah ≤ impostor tertinggi: tidak ada ambang yang bisa memisahkan. */
+  overlap: boolean;
+}
+
+/**
+ * Bandingkan kedua sebaran kemiripan untuk menyarankan ambang. Ambang yang baik
+ * berada di atas semua pasangan orang berbeda dan tidak melebihi pasangan orang
+ * yang sama; bila kedua rentang tumpang tindih, masalahnya sampel, bukan ambang.
+ */
+export function calibrate(people: Person[]): Calibration {
+  const pair = closestPair(people);
+
+  let genuineMin: number | null = null;
+  let genuineMax: number | null = null;
+  let genuinePerson: string | null = null;
+  let peopleWithSamples = 0;
+
+  for (const person of people) {
+    const samples = person.descriptors;
+    if (samples.length < 2) continue;
+    peopleWithSamples++;
+    for (let i = 0; i < samples.length; i++) {
+      for (let j = i + 1; j < samples.length; j++) {
+        const similarity = Math.max(0, 1 - descriptorDistance(samples[i], samples[j]));
+        if (genuineMin === null || similarity < genuineMin) {
+          genuineMin = similarity;
+          genuinePerson = person.name;
+        }
+        if (genuineMax === null || similarity > genuineMax) genuineMax = similarity;
+      }
+    }
+  }
+
+  const impostorMax = pair ? pair.similarity : null;
+  const overlap =
+    genuineMin !== null && impostorMax !== null && genuineMin <= impostorMax;
+  const recommended =
+    genuineMin !== null && impostorMax !== null && !overlap
+      ? Math.min(0.9, Math.max(0.4, Math.round(((genuineMin + impostorMax) / 2) * 100) / 100))
+      : null;
+
+  return {
+    impostorMax,
+    impostorPair: pair ? { a: pair.a, b: pair.b } : null,
+    genuineMin,
+    genuineMax,
+    genuinePerson,
+    peopleWithSamples,
+    recommended,
+    overlap,
+  };
+}

@@ -1,5 +1,5 @@
 import { memo, useMemo, useRef } from "react";
-import { closestPair, type Person } from "../lib/people";
+import { calibrate, type Person } from "../lib/people";
 import { RangeField } from "./RangeField";
 
 interface PeopleProps {
@@ -32,20 +32,12 @@ export function People({
   notice,
 }: PeopleProps) {
   const importRef = useRef<HTMLInputElement>(null);
-  const pair = useMemo(
-    () => (people.length > 1 ? closestPair(people) : null),
-    [people],
-  );
+  const calibration = useMemo(() => calibrate(people), [people]);
   const threshold = Math.round(similarity * 100);
-  const pairPercent = pair ? Math.round(pair.similarity * 100) : 0;
-  const risky = Boolean(pair && pair.similarity >= similarity);
-  const calibrationText = pair
-    ? risky
-      ? pairPercent >= 90
-        ? `Ambang ${threshold}% tidak bisa memisahkan ${pair.a} dan ${pair.b} (mirip ${pairPercent}%). Hapus salah satu, atau daftarkan ulang dengan foto yang berbeda.`
-        : `Ambang ${threshold}% terlalu rendah: ${pair.a} dan ${pair.b} mirip ${pairPercent}%, jadi keduanya bisa tertukar. Naikkan ambang di atas ${pairPercent}%.`
-      : `Kemiripan tertinggi antar orang berbeda: ${pairPercent}% (${pair.a} – ${pair.b}). Ambang ${threshold}% aman di atasnya.`
-    : null;
+  const percent = (value: number) => `${Math.round(value * 100)}%`;
+  const { impostorMax, impostorPair, genuineMin, genuineMax, overlap, recommended } =
+    calibration;
+  const risky = impostorMax !== null && impostorMax >= similarity;
 
   return (
     <section className="card panel">
@@ -126,9 +118,44 @@ export function People({
         hint="Wajah dianggap cocok bila kemiripan ≥ ambang ini. Turunkan bila orang yang sama tidak dikenali, naikkan bila terjadi salah kenal. Daftar disimpan di peramban."
       />
 
-      {calibrationText && (
-        <p className={`calibration ${risky ? "warn" : ""}`}>{calibrationText}</p>
-      )}
+      <div className="calibration">
+        <b>Kalibrasi ambang</b>
+        <p>
+          Genuine (antar sampel orang yang sama):{" "}
+          {genuineMin !== null && genuineMax !== null
+            ? `${percent(genuineMin)}–${percent(genuineMax)} · terendah dari ${calibration.genuinePerson}, ${calibration.peopleWithSamples} orang`
+            : "belum ada — butuh satu orang dengan ≥2 sampel"}
+        </p>
+        <p>
+          Impostor (antar orang berbeda):{" "}
+          {impostorMax !== null && impostorPair
+            ? `${percent(impostorMax)} tertinggi (${impostorPair.a} – ${impostorPair.b})`
+            : "belum ada — butuh ≥2 orang"}
+        </p>
+        {overlap ? (
+          <p className="warn">
+            Rentang genuine dan impostor tumpang tindih (genuine terendah {percent(genuineMin!)} ≤
+            impostor tertinggi {percent(impostorMax!)}), jadi tidak ada ambang yang bisa memisahkan.
+            Tambahkan sampel dengan pose dan cahaya berbeda untuk {calibration.genuinePerson}, atau
+            hapus sampel yang paling mirip dengan orang lain.
+          </p>
+        ) : recommended !== null ? (
+          <p>
+            Saran ambang <b>{percent(recommended)}</b>: di atas impostor tertinggi{" "}
+            {percent(impostorMax!)} dan di bawah genuine terendah {percent(genuineMin!)}.
+          </p>
+        ) : (
+          <p>
+            Ambang belum bisa disarankan: butuh minimal dua orang, salah satunya dengan ≥2 sampel.
+          </p>
+        )}
+        {!overlap && risky && (
+          <p className="warn">
+            Ambang sekarang {threshold}% tidak di atas impostor tertinggi {percent(impostorMax!)}: orang
+            berbeda bisa saling tertukar. Naikkan ambang di atas {percent(impostorMax!)}.
+          </p>
+        )}
+      </div>
     </section>
   );
 }

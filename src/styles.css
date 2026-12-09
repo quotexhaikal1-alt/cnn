@@ -768,8 +768,17 @@ input[type="range"]:disabled {
   color: var(--muted);
 }
 
-.calibration.warn {
+.calibration p.warn {
   color: var(--warn);
+}
+
+.calibration > b {
+  display: block;
+  margin-bottom: 2px;
+}
+
+.calibration p {
+  margin: 2px 0 0;
 }
 
 .btn.small {
