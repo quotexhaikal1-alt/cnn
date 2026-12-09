@@ -8,6 +8,7 @@ import {
   type FaceResult,
 } from "./lib/faceEngine";
 import { drawDetections } from "./lib/draw";
+import { FaceTracker } from "./lib/tracker";
 import { Controls } from "./components/Controls";
 import { FaceGallery } from "./components/FaceGallery";
 import { People } from "./components/People";
@@ -305,6 +306,8 @@ export default function App() {
     let stream: MediaStream | null = null;
     let inFlight = false;
     let lastRun = 0;
+    // Satu tracker per sesi kamera: descriptor dipakai ulang antar-frame.
+    const tracker = new FaceTracker();
 
     const loop = () => {
       if (cancelled) return;
@@ -317,7 +320,7 @@ export default function App() {
       if (now - lastRun < 180) return;
       lastRun = now;
       inFlight = true;
-      detectOnVideo(video, settingsRef.current)
+      detectOnVideo(video, settingsRef.current, tracker, now)
         .then((result) => {
           if (cancelled) return;
           setFaces(result.faces);

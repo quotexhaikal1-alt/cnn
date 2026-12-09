@@ -1,4 +1,5 @@
 import * as faceapi from "@vladmandic/face-api";
+import type { FaceTracker } from "./tracker";
 
 export type EngineId = "ssd" | "tiny";
 
@@ -265,7 +266,7 @@ function projectFace(face: FaceResult, view: View): FaceResult {
   };
 }
 
-function iou(a: FaceBox, b: FaceBox): number {
+export function iou(a: FaceBox, b: FaceBox): number {
   const x1 = Math.max(a.x, b.x);
   const y1 = Math.max(a.y, b.y);
   const x2 = Math.min(a.x + a.width, b.x + b.width);
@@ -481,15 +482,42 @@ export async function detectOnImage(
   return { faces, elapsedMs: performance.now() - startedAt, passes: views.length };
 }
 
-/** Deteksi satu frame kamera (tanpa multi-tile agar tetap real-time). */
+/**
+ * Deteksi satu frame kamera (tanpa multi-tile agar tetap real-time). Kotak
+ * dicocokkan dengan frame sebelumnya lewat `tracker`, jadi landmark/descriptor
+ * hanya dihitung untuk wajah baru atau tiap ±1,5 detik — bukan tiap frame — dan
+ * identitas yang tampil tidak berubah-ubah antar-frame.
+ */
 export async function detectOnVideo(
   video: HTMLVideoElement,
   settings: DetectionSettings,
+  tracker: FaceTracker,
+  now = performance.now(),
 ): Promise<DetectionReport> {
   const startedAt = performance.now();
-  const found = await detectIn(video, settings);
+  const boxes = await detectIn(video, { ...settings, recognize: false });
+  const tracked = tracker.update(boxes, now);
+
+  if (settings.recognize && tracked.pending.length) {
+    try {
+      const descriptors = await descriptorsFromCrops(
+        video,
+        tracked.pending.map((face) => face.box),
+      );
+      tracked.pending.forEach((face, index) => {
+        tracker.applyDescriptor(face, descriptors[index], now);
+      });
+    } catch {
+      /* kotak tetap tampil; descriptor dicoba lagi pada frame berikutnya */
+    }
+  }
+
+  const faces = settings.recognize
+    ? tracked.faces
+    : tracked.faces.map((face) => ({ box: face.box, score: face.score, landmarks: face.landmarks }));
+
   return {
-    faces: found.slice(0, settings.maxFaces),
+    faces: faces.slice(0, settings.maxFaces),
     elapsedMs: performance.now() - startedAt,
     passes: 1,
   };
