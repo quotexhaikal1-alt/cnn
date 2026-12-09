@@ -73,6 +73,8 @@ export const DEFAULT_SETTINGS: DetectionSettings = {
 };
 
 type NetInput = HTMLCanvasElement | HTMLImageElement | HTMLVideoElement;
+/** Sumber yang bisa dipotong untuk descriptor: foto atau frame kamera. */
+type FrameSource = HTMLImageElement | HTMLVideoElement;
 
 const MODEL_URL = `${import.meta.env.BASE_URL}models`;
 
@@ -289,6 +291,146 @@ function mergeDetections(
   return kept;
 }
 
+/**
+ * Margin di sekitar kotak wajah saat mengambil potongan resolusi asli. Sedikit
+ * longgar agar rahang tidak terpotong, tetapi tetap ketat: landmark net dilatih
+ * pada wajah yang memenuhi bingkai, jadi margin besar justru menggeser landmark.
+ */
+const REFINE_MARGIN = 0.06;
+/** Potongan di bawah ukuran ini tidak menambah detail, jadi descriptor lama dipakai. */
+const REFINE_MIN_SIDE = 96;
+/** Batas sisi potongan; jaringan pengenalan tetap menerima 150x150. */
+const REFINE_MAX_SIDE = 512;
+const ALIGNED_SIZE = 150;
+
+function sourceSize(source: FrameSource) {
+  return source instanceof HTMLVideoElement
+    ? { width: source.videoWidth, height: source.videoHeight }
+    : { width: source.naturalWidth, height: source.naturalHeight };
+}
+
+/** Kanvas kecil jadi input jaringan lewat elemen gambar, sama seperti input foto. */
+function canvasToImage(canvas: HTMLCanvasElement): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Potongan wajah tidak dapat dibaca."));
+    img.src = canvas.toDataURL("image/png");
+  });
+}
+
+/**
+ * Descriptor dari potongan 1:1 gambar asli untuk beberapa wajah sekaligus. Pada
+ * pandangan yang diperkecil wajah hanya tersisa beberapa puluh piksel saat
+ * landmark & descriptor dihitung; potongan asli mengembalikan detail yang hilang
+ * tanpa perlu deteksi ulang. Landmark dan descriptor dikirim sebagai batch karena
+ * jaringan jauh lebih murah begitu satu panggilan memuat beberapa wajah. Entri
+ * yang gagal (potongan terlalu kecil / tanpa landmark) bernilai null.
+ */
+async function descriptorsFromCrops(
+  image: FrameSource,
+  boxes: FaceBox[],
+): Promise<(number[] | null)[]> {
+  const results: (number[] | null)[] = boxes.map(() => null);
+  const { width, height } = sourceSize(image);
+  if (!width || !height) return results;
+  /** Potongan yang siap dihitung, beserta indeks kotak asalnya. */
+  const crops: HTMLImageElement[] = [];
+  const cropBoxes: number[] = [];
+  for (let index = 0; index < boxes.length; index++) {
+    const box = boxes[index];
+    const wanted = Math.max(box.width, box.height) * (1 + REFINE_MARGIN * 2);
+    const side = Math.min(REFINE_MAX_SIDE, wanted, width, height);
+    if (side < REFINE_MIN_SIDE) continue;
+    const left = Math.max(0, Math.min(width - side, box.x + box.width / 2 - side / 2));
+    const top = Math.max(0, Math.min(height - side, box.y + box.height / 2 - side / 2));
+    // Kanvas baru per potongan: kanvas bersama bisa tertimpa oleh panggilan lain.
+    const crop = document.createElement("canvas");
+    crop.width = Math.round(side);
+    crop.height = Math.round(side);
+    const ctx = crop.getContext("2d");
+    if (!ctx) continue;
+    ctx.drawImage(image, left, top, side, side, 0, 0, crop.width, crop.height);
+    crops.push(await canvasToImage(crop));
+    cropBoxes.push(index);
+  }
+  if (!crops.length) return results;
+
+  const detected = await faceapi.nets.faceLandmark68Net.detectLandmarks(crops);
+  const landmarkList = Array.isArray(detected) ? detected : [detected];
+
+  const alignedCanvases: HTMLCanvasElement[] = [];
+  const alignedBoxes: number[] = [];
+  landmarkList.forEach((landmarks, index) => {
+    const crop = crops[index];
+    if (!landmarks || !crop) return;
+    const aligned = landmarks.align(null, { useDlibAlignment: true });
+    const out = document.createElement("canvas");
+    out.width = ALIGNED_SIZE;
+    out.height = ALIGNED_SIZE;
+    const ctx = out.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(
+      crop,
+      aligned.x,
+      aligned.y,
+      aligned.width,
+      aligned.height,
+      0,
+      0,
+      ALIGNED_SIZE,
+      ALIGNED_SIZE,
+    );
+    alignedCanvases.push(out);
+    alignedBoxes.push(cropBoxes[index]);
+  });
+  if (!alignedCanvases.length) return results;
+
+  const alignedImages = await Promise.all(alignedCanvases.map(canvasToImage));
+  const computed = await faceapi.computeFaceDescriptor(alignedImages);
+  const descriptorList = Array.isArray(computed) ? computed : [computed];
+  descriptorList.forEach((descriptor, index) => {
+    const target = alignedBoxes[index];
+    if (descriptor === undefined || target === undefined) return;
+    results[target] = Array.from(descriptor as Float32Array);
+  });
+  return results;
+}
+
+/**
+ * Hitung ulang descriptor wajah yang ditemukan pada pandangan diperkecil; wajah
+ * dari ubin 1:1 sudah memakai piksel asli sehingga dilewati. Bila gagal, wajah
+ * tetap memakai descriptor semula.
+ */
+async function refineDescriptors(
+  image: HTMLImageElement,
+  faces: FaceResult[],
+  downscaled: WeakSet<FaceResult>,
+): Promise<FaceResult[]> {
+  const targets = faces.filter((face) => downscaled.has(face) && face.descriptor);
+  if (!targets.length) return faces;
+
+  let descriptors: (number[] | null)[];
+  try {
+    descriptors = await descriptorsFromCrops(
+      image,
+      targets.map((face) => face.box),
+    );
+  } catch {
+    return faces;
+  }
+  const improved = new Map<FaceResult, number[]>();
+  targets.forEach((face, index) => {
+    const descriptor = descriptors[index];
+    if (descriptor) improved.set(face, descriptor);
+  });
+  if (!improved.size) return faces;
+  return faces.map((face) => {
+    const descriptor = improved.get(face);
+    return descriptor ? { ...face, descriptor } : face;
+  });
+}
+
 /** Deteksi wajah pada gambar diam, termasuk pemindaian multi-tile. */
 export async function detectOnImage(
   image: HTMLImageElement,
@@ -300,6 +442,8 @@ export async function detectOnImage(
   const h = image.naturalHeight;
   const views = planViews(w, h, settings);
   const collected: FaceResult[] = [];
+  /** Wajah dari pandangan yang diperkecil: descriptornya perlu dihitung ulang. */
+  const downscaled = new WeakSet<FaceResult>();
 
   workCanvas ??= document.createElement("canvas");
   const canvas = workCanvas;
@@ -325,10 +469,15 @@ export async function detectOnImage(
     );
 
     const found = await detectIn(canvas, settings);
-    for (const face of found) collected.push(projectFace(face, view));
+    for (const face of found) {
+      const projected = projectFace(face, view);
+      collected.push(projected);
+      if (view.scale < 1) downscaled.add(projected);
+    }
   }
 
-  const faces = mergeDetections(collected).slice(0, settings.maxFaces);
+  let faces = mergeDetections(collected).slice(0, settings.maxFaces);
+  if (settings.recognize) faces = await refineDescriptors(image, faces, downscaled);
   return { faces, elapsedMs: performance.now() - startedAt, passes: views.length };
 }
 
