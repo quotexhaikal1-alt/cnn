@@ -30,7 +30,7 @@ Perintah lain:
 Catatan:
 
 - **Kamera** hanya aktif pada `localhost` atau HTTPS (kebijakan keamanan peramban). Di `http://IP-LAN` tombol kamera akan menampilkan pesan bahwa kamera tidak dapat dibuka.
-- Saat pertama dibuka, ±13 MB bobot model diunduh dari `public/models` lalu disimpan di cache peramban.
+- Bobot dimuat seperlunya dari `public/models`: saat pertama dibuka hanya detektor yang dipilih (SSD ±5,6 MB, Tiny ±0,2 MB); landmark (±0,4 MB) dan pengenalan (±6,4 MB) menyusul saat fiturnya dipakai, jadi total ±12 MB bila semuanya dipakai. Semua berkas disimpan di cache peramban.
 - Semua inferensi memakai backend **WebGL** TensorFlow.js. Tanpa akselerasi GPU (mis. VM/WebGL software), deteksi bisa 10–20× lebih lambat — di mesin tanpa GPU satu lintasan 416×416 bisa makan ~2 detik.
 
 ---

@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_SETTINGS,
+  MODEL_INFO,
   detectOnImage,
   detectOnVideo,
+  ensureDetector,
   initEngine,
+  subscribeModelLoad,
   type DetectionSettings,
   type FaceResult,
+  type ModelId,
 } from "./lib/faceEngine";
 import { drawDetections } from "./lib/draw";
 import { FaceTracker } from "./lib/tracker";
@@ -118,6 +122,11 @@ export default function App() {
   const [personName, setPersonName] = useState("");
   const [similarity, setSimilarity] = useState(0.6);
   const [peopleNotice, setPeopleNotice] = useState<string | null>(null);
+  // Bobot yang sedang diunduh; UI menampilkan status ini agar tidak terasa beku.
+  const [loadingModels, setLoadingModels] = useState<
+    { id: ModelId; since: number }[]
+  >([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
@@ -194,10 +203,32 @@ export default function App() {
   );
 
   /* ---------- muat model ---------- */
+  useEffect(() => subscribeModelLoad((id, state) => {
+    setLoadingModels((prev) => {
+      if (state === "loading") {
+        if (prev.some((model) => model.id === id)) return prev;
+        return [...prev, { id, since: Date.now() }];
+      }
+      const next = prev.filter((model) => model.id !== id);
+      return next.length === prev.length ? prev : next;
+    });
+  }), []);
+
+  // Detak tiap 500 ms selama unduhan berjalan, supaya lama tunggu terlihat.
+  useEffect(() => {
+    if (!loadingModels.length) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [loadingModels.length]);
+
   useEffect(() => {
     let alive = true;
+    // Hanya backend + detektor terpilih yang dimuat; landmark/pengenalan menyusul
+    // saat deteksi benar-benar membutuhkannya.
     initEngine()
-      .then((backend) => {
+      .then(async (backend) => {
+        await ensureDetector(settingsRef.current.engine);
         if (alive) setEngine({ status: "ready", backend });
       })
       .catch((err: unknown) => {
@@ -215,6 +246,14 @@ export default function App() {
   useEffect(() => {
     engineReadyRef.current = engine.status === "ready";
   }, [engine.status]);
+
+  // Berganti mesin memuat detektornya saja (tiny ±0,19 MB / SSD ±5,4 MB).
+  useEffect(() => {
+    if (engine.status !== "ready") return;
+    ensureDetector(settings.engine).catch(() => {
+      /* kegagalan pemuatan dilaporkan saat deteksi dijalankan */
+    });
+  }, [engine.status, settings.engine]);
 
   useEffect(() => {
     return () => {
@@ -737,6 +776,22 @@ export default function App() {
     ? `Memindai ubin ${progress.done} dari ${progress.total}…`
     : "Menjalankan jaringan CNN…";
 
+  // Status unduhan bobot: label, ukuran, dan lamanya.
+  const downloading = loadingModels[0] ?? null;
+  const downloadSec = downloading
+    ? Math.max(1, Math.round((nowMs - downloading.since) / 1000))
+    : 0;
+  const downloadText = downloading
+    ? `bobot ${MODEL_INFO[downloading.id].label} (±${(
+        MODEL_INFO[downloading.id].bytes / 1_000_000
+      )
+        .toFixed(1)
+        .replace(".", ",")} MB)`
+    : "";
+  const downloadNote = downloading
+    ? `Mengunduh ${downloadText} · ${downloadSec} s…`
+    : "";
+
   const doneCount = batch.filter((item) => item.status === "done").length;
   const totalFaces = batch.reduce((sum, item) => sum + item.faces.length, 0);
   const batchPercent = batchProgress
@@ -783,8 +838,13 @@ export default function App() {
         </div>
         <div className="status-group">
           <span className="pill">
-            <span className={`dot ${engine.status}`} />
-            Model: <strong>{STATUS_LABEL[engine.status]}</strong>
+            <span className={`dot ${downloading ? "loading" : engine.status}`} />
+            Model:{" "}
+            <strong>
+              {downloading
+                ? `Mengunduh ${MODEL_INFO[downloading.id].label} · ${downloadSec} s…`
+                : STATUS_LABEL[engine.status]}
+            </strong>
           </span>
           {engine.backend && (
             <span className="pill">
@@ -1025,6 +1085,15 @@ export default function App() {
             }}
           />
 
+          {downloading && (
+            <div className="notice model-notice" role="status">
+              <span className="dot loading" />
+              <span>
+                <b>Mengunduh {downloadText}</b> · {downloadSec} s. Deteksi
+                berjalan setelah bobot selesai dimuat.
+              </span>
+            </div>
+          )}
           {error && <div className="error-box">{error}</div>}
           {engine.status === "error" && (
             <div className="error-box">
@@ -1101,7 +1170,11 @@ export default function App() {
                 </div>
               </div>
 
-              {busy && <p className="hint progress-note">{progressText}</p>}
+              {busy && (
+                <p className="hint progress-note">
+                  {downloading ? downloadNote : progressText}
+                </p>
+              )}
 
               <div className="gallery">
                 <FaceGallery

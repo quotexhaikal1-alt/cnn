@@ -90,7 +90,7 @@ const tfRuntime = faceapi.tf as unknown as TfRuntime;
 
 let initPromise: Promise<string> | null = null;
 
-/** Muat bobot model sekali saja, lalu kembalikan nama backend TensorFlow.js. */
+/** Backend TensorFlow.js disiapkan sekali; bobot net dimuat terpisah di bawah. */
 export function initEngine(): Promise<string> {
   if (!initPromise) {
     initPromise = (async () => {
@@ -100,12 +100,6 @@ export function initEngine(): Promise<string> {
         /* fallback ke backend default (wasm/cpu) */
       }
       await tfRuntime.ready();
-
-      await faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL);
-      await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
-      await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
-      await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
-
       return tfRuntime.getBackend() ?? "cpu";
     })();
     initPromise.catch(() => {
@@ -113,6 +107,88 @@ export function initEngine(): Promise<string> {
     });
   }
   return initPromise;
+}
+
+type NetKey = "ssd" | "tiny" | "landmark" | "recognition";
+export type ModelId = NetKey;
+
+/** Label dan ukuran berkas tiap bobot (dipakai status unduhan di UI). */
+export const MODEL_INFO: Record<ModelId, { label: string; bytes: number }> = {
+  ssd: { label: "detektor SSD", bytes: 5_616_957 },
+  tiny: { label: "detektor Tiny", bytes: 193_321 },
+  landmark: { label: "landmark", bytes: 356_840 },
+  recognition: { label: "pengenalan wajah", bytes: 6_444_032 },
+};
+
+type ModelLoadListener = (id: ModelId, state: "loading" | "ready") => void;
+const loadListeners = new Set<ModelLoadListener>();
+
+/** Ikuti pemuatan bobot supaya UI bisa menampilkan status unduhan. */
+export function subscribeModelLoad(listener: ModelLoadListener): () => void {
+  loadListeners.add(listener);
+  return () => {
+    loadListeners.delete(listener);
+  };
+}
+
+function notifyModelLoad(id: ModelId, state: "loading" | "ready") {
+  for (const listener of loadListeners) listener(id, state);
+}
+
+/** Bobot yang sudah diminta; janji dipakai ulang agar tidak diunduh dua kali. */
+const netLoads: Partial<Record<NetKey, Promise<void>>> = {};
+
+function loadNet(key: NetKey): Promise<void> {
+  const existing = netLoads[key];
+  if (existing) return existing;
+  let promise: Promise<void>;
+  switch (key) {
+    case "ssd":
+      promise = faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL);
+      break;
+    case "tiny":
+      promise = faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+      break;
+    case "landmark":
+      promise = faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
+      break;
+    case "recognition":
+      promise = faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+      break;
+  }
+  netLoads[key] = promise;
+  notifyModelLoad(key, "loading");
+  const settle = () => notifyModelLoad(key, "ready");
+  promise.then(settle, settle);
+  promise.catch(() => {
+    delete netLoads[key];
+  });
+  return promise;
+}
+
+/** Detektor untuk mesin yang dipilih saja — bukan keduanya. */
+export function ensureDetector(engine: EngineId): Promise<void> {
+  return initEngine().then(() => loadNet(engine === "tiny" ? "tiny" : "ssd"));
+}
+
+/** Landmark 68 titik; dibutuhkan juga oleh descriptor. */
+function ensureLandmarks(): Promise<void> {
+  return initEngine().then(() => loadNet("landmark"));
+}
+
+/** Net pengenalan (±6,4 MB) plus landmark yang menjadi masukannya. */
+function ensureRecognition(): Promise<void> {
+  return initEngine().then(async () => {
+    await loadNet("landmark");
+    await loadNet("recognition");
+  });
+}
+
+/** Muat hanya bobot yang benar-benar dipakai pengaturan ini. */
+async function ensureModels(settings: DetectionSettings): Promise<void> {
+  await ensureDetector(settings.engine);
+  if (settings.recognize) await ensureRecognition();
+  else if (settings.landmarks) await ensureLandmarks();
 }
 
 function buildOptions(settings: DetectionSettings) {
@@ -135,6 +211,7 @@ async function detectIn(
   source: NetInput,
   settings: DetectionSettings,
 ): Promise<FaceResult[]> {
+  await ensureModels(settings);
   const options = buildOptions(settings);
 
   if (settings.recognize) {
@@ -335,6 +412,9 @@ async function descriptorsFromCrops(
   const results: (number[] | null)[] = boxes.map(() => null);
   const { width, height } = sourceSize(image);
   if (!width || !height) return results;
+  // Net pengenalan mungkin belum dimuat bila deteksi kotak tidak memintanya.
+  await ensureRecognition();
+
   /** Potongan yang siap dihitung, beserta indeks kotak asalnya. */
   const crops: HTMLImageElement[] = [];
   const cropBoxes: number[] = [];
